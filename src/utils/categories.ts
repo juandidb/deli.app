@@ -20,7 +20,7 @@ function singularizeKey(key: string): string {
   const tokens = key.split(' ')
   const last = tokens[tokens.length - 1] ?? ''
 
-  const toSingular = (w: string) => {
+  const toSingular = (ww: string) => {
     if (w.length <= 3) return w
     if (w.endsWith('es') && w.length > 4) return w.slice(0, -2)
     if (w.endsWith('s') && w.length > 3) return w.slice(0, -1)

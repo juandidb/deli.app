@@ -1,3 +1,8 @@
+// Login con Google usando Supabase Auth
+export async function sbSignInWithGoogle() {
+  const sb = getSupabaseClient()
+  return sb.auth.signInWithOAuth({ provider: 'google' })
+}
 import type { MenuItem, Restaurant } from '../types/domain'
 import { getSupabaseClient } from './supabaseClient'
 import { canonicalizeCategoryList, resolveMenuCategory } from '../utils/categories'
@@ -36,12 +41,28 @@ export async function sbGetSession() {
 
 export async function sbSignIn(email: string, password: string) {
   const sb = getSupabaseClient()
-  return sb.auth.signInWithPassword({ email, password })
+  try {
+    console.info('[auth] signIn start', { email })
+    const res = await sb.auth.signInWithPassword({ email, password })
+    if (res.error) console.error('[auth] signIn error', res.error)
+    return res
+  } catch (err) {
+    console.error('[auth] signIn network error', err)
+    throw err
+  }
 }
 
 export async function sbSignUp(email: string, password: string) {
   const sb = getSupabaseClient()
-  return sb.auth.signUp({ email, password })
+  try {
+    console.info('[auth] signUp start', { email })
+    const res = await sb.auth.signUp({ email, password })
+    if (res.error) console.error('[auth] signUp error', res.error)
+    return res
+  } catch (err) {
+    console.error('[auth] signUp network error', err)
+    throw err
+  }
 }
 
 export async function sbSignOut() {
@@ -86,9 +107,14 @@ export async function sbGetRestaurantsPublic(): Promise<Restaurant[]> {
   if (restaurantsRes.error) throw restaurantsRes.error
   const rs = (restaurantsRes.data ?? []) as RestaurantRow[]
 
+  if (rs.length === 0) return []
+
+  const restaurantIds = rs.map((r) => r.id)
+
   const { data: menu, error: mErr } = await sb
     .from('menu_items')
     .select('id, restaurant_id, name, price, description, available, category, image, extras')
+    .in('restaurant_id', restaurantIds)
     .order('name')
   if (mErr) throw mErr
   const ms = (menu ?? []) as MenuItemRow[]

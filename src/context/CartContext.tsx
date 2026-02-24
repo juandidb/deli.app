@@ -6,7 +6,7 @@ import type { CartState } from '../types/domain'
 import { cartReducer, getCartTotal, initialCartState } from './cartReducer'
 import { readJSON, removeKey, writeJSON } from '../utils/storage'
 
-const CART_STORAGE_KEY = '9delivery.cart.v1'
+const CART_STORAGE_KEY = 'deli.app.cart.v1'
 
 function isValidCartState(input: unknown): input is CartState {
   if (!input || typeof input !== 'object') return false

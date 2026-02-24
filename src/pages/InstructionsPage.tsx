@@ -10,7 +10,7 @@ export default function InstructionsPage() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="text-xl font-semibold text-slate-900">Sumá tu local</div>
-          <div className="text-sm text-slate-500">Pasos claros para integrarte a 9delivery</div>
+          <div className="text-sm text-slate-500">Pasos claros para integrarte a deli.app</div>
         </div>
         <Link to="/" className="btn btn-ghost rounded-full px-3 py-2 text-xs" aria-label="Volver al inicio">
           Volver
@@ -80,7 +80,7 @@ export default function InstructionsPage() {
             Escribinos y coordinamos una breve llamada (15 min) para publicar tu local.
           </p>
           <div className="mt-3 flex flex-wrap gap-2 text-sm font-semibold text-slate-800">
-            <a className="btn btn-primary rounded-full px-4 py-2" href="mailto:altas@9delivery.com">Contactar</a>
+            <a className="btn btn-primary rounded-full px-4 py-2" href="mailto:altas@deli.app">Contactar</a>
             <Link className="btn btn-ghost rounded-full px-4 py-2" to="/admin">Ver panel</Link>
           </div>
         </div>

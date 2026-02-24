@@ -1,0 +1,20 @@
+                                                        Table "public.restaurant_requests"
+   Column   |           Type           | Collation | Nullable |           Default            | Storage  | Compression | Stats target | Description 
+------------+--------------------------+-----------+----------+------------------------------+----------+-------------+--------------+-------------
+ id         | uuid                     |           | not null | gen_random_uuid()            | plain    |             |              | 
+ user_id    | uuid                     |           | not null |                              | plain    |             |              | 
+ name       | text                     |           | not null |                              | extended |             |              | 
+ address    | text                     |           | not null |                              | extended |             |              | 
+ status     | text                     |           |          | 'pendiente'::text            | extended |             |              | 
+ created_at | timestamp with time zone |           |          | timezone('utc'::text, now()) | plain    |             |              | 
+Indexes:
+    "restaurant_requests_pkey" PRIMARY KEY, btree (id)
+Foreign-key constraints:
+    "restaurant_requests_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id)
+Policies:
+    POLICY "Crear solicitud" FOR INSERT
+      WITH CHECK ((auth.uid() = user_id))
+    POLICY "Ver propias solicitudes" FOR SELECT
+      USING ((auth.uid() = user_id))
+Access method: heap
+

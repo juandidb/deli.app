@@ -1,4 +1,4 @@
-/* Confirmación final y envío por WhatsApp. */
+/* Confirmación final y envío del pedido. */
 
 import type { CartLine, OrderDraft, Restaurant } from '../types/domain'
 
@@ -64,7 +64,7 @@ export default function CheckoutConfirm({
           className="btn w-full rounded-2xl bg-emerald-600 px-4 py-3 text-white"
           onClick={onSend}
         >
-          Enviar pedido por WhatsApp
+          Enviar pedido
         </button>
       </div>
     </div>

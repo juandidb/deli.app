@@ -3,33 +3,24 @@ import { Link } from 'react-router-dom'
 
 import type { MenuExtra, MenuItem, Restaurant } from '../types/domain'
 import { isSupabaseConfigured } from '../services/supabaseClient'
+import { useUser } from '../context/UserContext'
+import { useOrders } from '../context/OrdersContext'
 import {
   sbDeleteMenuItem,
   sbDeleteRestaurant,
   sbGetAllRestaurantsForAdmin,
   sbGetMyRestaurants,
-  sbGetSession,
-  sbSignIn,
-  sbSignOut,
-  sbSignUp,
   sbUploadCoverImage,
   sbUploadMenuImage,
   sbUpsertMenuItem,
   sbUpsertRestaurant,
 } from '../services/supabaseApi'
 
-import { parseCategoriesText, resolveMenuCategory } from '../utils/categories'
+import { quickCategoryValues } from '../data/quickCategories'
+import { canonicalCategoryLabel, canonicalizeCategoryList, parseCategoriesText, resolveMenuCategory } from '../utils/categories'
 
 function newId(prefix: string) {
   return `${prefix}${Math.random().toString(16).slice(2, 10)}`
-}
-
-function parseAdminEmails(): string[] {
-  const raw = String(import.meta.env.VITE_ADMIN_EMAILS ?? '')
-  return raw
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean)
 }
 
 type HoursSlot = { from: string; to: string }
@@ -79,26 +70,43 @@ function formatError(e: unknown): string {
 
 export default function AdminPage() {
   const supabaseAvailable = isSupabaseConfigured()
+  const { user, loading: userLoading, logout } = useUser()
+  const { orders, updateOrderStatus } = useOrders()
 
   const [restaurants, setRestaurants] = useState<Restaurant[]>([])
   const [selectedId, setSelectedId] = useState<string>('')
   const [notice, setNotice] = useState<string | null>(null)
-  const [authEmail, setAuthEmail] = useState('')
-  const [authPassword, setAuthPassword] = useState('')
-  const [signedIn, setSignedIn] = useState(false)
-  const [userEmail, setUserEmail] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [categoriesDraftByRestaurantId, setCategoriesDraftByRestaurantId] = useState<Record<string, string>>({})
   const [hoursDraftByRestaurantId, setHoursDraftByRestaurantId] = useState<Record<string, HoursSlot[]>>({})
+  const [hasLoadedInitial, setHasLoadedInitial] = useState(false)
+  const [draftRestaurantIds, setDraftRestaurantIds] = useState<string[]>([])
 
-  const isAdmin = useMemo(() => {
-    if (!userEmail) return false
-    const admins = parseAdminEmails()
-    return admins.includes(userEmail.toLowerCase())
-  }, [userEmail])
+  const isAdmin = user?.role === 'admin'
+  const isRestaurantRole = user?.role === 'restaurant'
+  const canManageRestaurants = Boolean(user && (user.role === 'restaurant' || isAdmin))
+  const reachedRestaurantLimit = isRestaurantRole && restaurants.length >= 1
+  const restaurantOrders = useMemo(() => {
+    if (!selectedId) return []
+    return orders.filter((o) => o.restaurantId === selectedId)
+  }, [orders, selectedId])
 
   const selected = useMemo(() => restaurants.find((r) => r.id === selectedId) ?? null, [restaurants, selectedId])
+  const isDraftSelected = useMemo(
+    () => (selected ? draftRestaurantIds.includes(selected.id) : false),
+    [selected, draftRestaurantIds],
+  )
   const hoursSlots = selected ? hoursDraftByRestaurantId[selected.id] ?? parseHoursSlots(selected.hours) : []
+  const categoryOptions = useMemo(() => {
+    const defaults = [...quickCategoryValues]
+    if (!selected) return defaults
+    const normalized = canonicalizeCategoryList(selected.categories ?? [])
+    for (const cat of normalized) {
+      if (!cat || cat.toLowerCase() === 'otros') continue
+      if (!defaults.includes(cat)) defaults.push(cat)
+    }
+    return defaults
+  }, [selected])
 
   useEffect(() => {
     if (!selected) return
@@ -127,25 +135,26 @@ export default function AdminPage() {
     return isAdmin ? sbGetAllRestaurantsForAdmin() : sbGetMyRestaurants()
   }
 
+  // Reset initial load flag if the logged user changes
+  useEffect(() => {
+    setHasLoadedInitial(false)
+  }, [user?.id])
+
   useEffect(() => {
     let alive = true
     async function init() {
-      if (!supabaseAvailable) return
+      if (!supabaseAvailable || !user || !canManageRestaurants) {
+        setRestaurants([])
+        setSelectedId('')
+        return
+      }
+      if (hasLoadedInitial) return
       try {
-        const { data } = await sbGetSession()
+        const mine = await fetchRestaurantsForCurrentUser()
         if (!alive) return
-        const ok = Boolean(data.session?.user)
-        setSignedIn(ok)
-        setUserEmail(data.session?.user.email ?? null)
-        if (ok) {
-          const mine = await fetchRestaurantsForCurrentUser()
-          if (!alive) return
-          setRestaurants(mine)
-          setSelectedId(mine[0]?.id ?? '')
-        } else {
-          setRestaurants([])
-          setSelectedId('')
-        }
+        setRestaurants(mine)
+        setSelectedId(mine[0]?.id ?? '')
+        setHasLoadedInitial(true)
       } catch (e) {
         if (!alive) return
         setNotice(`Error al conectar con Supabase: ${formatError(e)}`)
@@ -155,7 +164,7 @@ export default function AdminPage() {
     return () => {
       alive = false
     }
-  }, [supabaseAvailable, isAdmin])
+  }, [supabaseAvailable, user, canManageRestaurants, isAdmin, hasLoadedInitial])
 
   function updateRestaurant(patch: Partial<Restaurant>) {
     if (!selected) return
@@ -222,6 +231,10 @@ export default function AdminPage() {
   }
 
   function addRestaurant() {
+    if (reachedRestaurantLimit) {
+      setNotice('Solo podés tener un restaurante por cuenta.')
+      return
+    }
     const id = newId('rest')
     const draft: Restaurant = {
       id,
@@ -236,6 +249,7 @@ export default function AdminPage() {
     setRestaurants((prev) => [draft, ...prev])
     setSelectedId(id)
     setCategoriesDraftByRestaurantId((prev) => ({ ...prev, [id]: '' }))
+    setDraftRestaurantIds((prev) => [...prev, id])
     setNotice('Restaurante creado. Editá los datos y guardá.')
   }
 
@@ -318,7 +332,43 @@ export default function AdminPage() {
       .finally(() => setBusy(false))
   }
 
-  function onUploadMenuItemImage(itemId: string, file: File) {
+  function handleOrderDecision(orderId: string, status: 'aceptado' | 'rechazado') {
+    updateOrderStatus(orderId, status)
+    setNotice(status === 'aceptado' ? 'Pedido aceptado.' : 'Pedido rechazado.')
+  }
+
+  function startUploadMenuItemImage(itemId: string, file: File) {
+    if (!selected) return
+    // Subimos la imagen original directamente (sin recorte)
+    performUploadMenuItemImage(itemId, file)
+  }
+
+  function handleMenuCategoryChange(itemId: string, rawValue: string) {
+    if (!selected) return
+    const canonical = canonicalCategoryLabel(rawValue)
+    if (!canonical) return
+    updateMenuItem(itemId, { category: canonical })
+
+    if (canonical.toLowerCase() === 'otros') return
+
+    const current = selected.categories ?? []
+    const nextList = canonicalizeCategoryList([...current, canonical])
+    if (nextList.length === current.length) return
+
+    updateRestaurant({ categories: nextList })
+    setCategoriesDraftByRestaurantId((prev) => ({
+      ...prev,
+      [selected.id]: nextList.join(', '),
+    }))
+  }
+
+  function startUploadCover(file: File) {
+    if (!selected) return
+    // Subimos la imagen original directamente (sin recorte)
+    performUploadCover(file)
+  }
+
+  function performUploadMenuItemImage(itemId: string, file: File) {
     if (!selected) return
     setBusy(true)
     sbUploadMenuImage({ restaurantId: selected.id, itemId, file })
@@ -330,7 +380,7 @@ export default function AdminPage() {
       .finally(() => setBusy(false))
   }
 
-  function onUploadCover(file: File) {
+  function performUploadCover(file: File) {
     if (!selected) return
     setBusy(true)
     sbUploadCoverImage({ restaurantId: selected.id, file })
@@ -343,7 +393,7 @@ export default function AdminPage() {
   }
 
   function save() {
-    if (!signedIn) {
+    if (!user || !canManageRestaurants) {
       setNotice('Tenés que iniciar sesión para guardar en Supabase.')
       return
     }
@@ -374,6 +424,7 @@ export default function AdminPage() {
         const mine = await fetchRestaurantsForCurrentUser()
         setRestaurants(mine)
         setSelectedId((prev) => prev || mine[0]?.id || '')
+        setDraftRestaurantIds([])
         setNotice('Cambios guardados en Supabase.')
       })
       .catch((e) => setNotice(`No se pudo guardar: ${formatError(e)}`))
@@ -381,145 +432,118 @@ export default function AdminPage() {
   }
 
   return (
-    <div>
+    <div className="space-y-6">
+      {/* Header */}
       <div className="flex items-center justify-between gap-3">
         <div>
-          <div className="text-base font-semibold">Panel de restaurantes</div>
-          <div className="text-xs text-slate-500">Panel para restaurantes (Supabase).</div>
+          <div className="text-3xl font-bold text-white">Panel de restaurantes</div>
+          <div className="mt-1 text-base text-white/60">Gestioná tu menú y configuración</div>
         </div>
-        <Link className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm" to="/">
+        <Link className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium text-white/80 backdrop-blur-sm transition hover:border-white/20 hover:bg-white/10" to="/">
           Volver
         </Link>
       </div>
 
-      <div className="mt-3 rounded-2xl border border-slate-200 bg-white p-3">
+      {/* Session Card */}
+      <div className="rounded-2xl border border-white/10 bg-gradient-to-b from-white/5 to-transparent p-6 backdrop-blur-sm">
         {!supabaseAvailable ? (
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            Falta configurar Supabase. Completá las variables en tu .env (ver .env.example) y reiniciá `npm run dev`.
+          <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-4">
+            <div className="flex items-start gap-3">
+              <span className="text-2xl">⚠️</span>
+              <div>
+                <div className="font-semibold text-amber-400">Supabase no configurado</div>
+                <div className="mt-1 text-sm text-amber-400/70">Completá las variables en tu .env y reiniciá el servidor.</div>
+              </div>
+            </div>
+          </div>
+        ) : userLoading ? (
+          <div className="flex items-center gap-3">
+            <span className="block h-5 w-5 animate-spin rounded-full border-2 border-white/10 border-t-emerald-400" />
+            <span className="text-sm text-white/60">Cargando sesión...</span>
+          </div>
+        ) : !user ? (
+          <div className="rounded-xl border border-white/20 bg-white/5 p-4 text-center">
+            <div className="text-white">Necesitás iniciar sesión</div>
+            <div className="mt-1 text-sm text-white/50">Volvé a la pantalla principal para ingresar.</div>
+          </div>
+        ) : !canManageRestaurants ? (
+          <div className="rounded-xl border border-rose-500/50 bg-rose-500/10 p-4">
+            <div className="text-rose-400">Sin acceso</div>
+            <div className="mt-1 text-sm text-rose-400/70">Tu rol ({user.role ?? 'sin rol'}) no puede gestionar restaurantes.</div>
           </div>
         ) : (
-          <div className="rounded-2xl border border-slate-200/80 bg-white/70 p-3">
-            {signedIn ? (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm">
-                  Sesión iniciada{userEmail ? <span className="text-slate-500"> · {userEmail}</span> : null}
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => {
-                    setBusy(true)
-                    sbSignOut()
-                      .then(() => {
-                        setSignedIn(false)
-                        setUserEmail(null)
-                        setRestaurants([])
-                        setSelectedId('')
-                        setNotice('Sesión cerrada.')
-                      })
-                      .catch((e) => setNotice(`No se pudo cerrar sesión: ${formatError(e)}`))
-                      .finally(() => setBusy(false))
-                  }}
-                >
-                  Salir
-                </button>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-emerald-500 to-teal-500">
+                <span className="text-lg">👤</span>
               </div>
-            ) : (
-              <div className="grid gap-2 md:grid-cols-3">
-                <input
-                  className="input"
-                  placeholder="Email"
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                />
-                <input
-                  className="input"
-                  placeholder="Contraseña"
-                  type="password"
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                />
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={busy || !authEmail || !authPassword}
-                    onClick={() => {
-                      setBusy(true)
-                      sbSignIn(authEmail, authPassword)
-                        .then(async ({ data, error }) => {
-                          if (error) throw error
-                          setSignedIn(true)
-                          const email = data.user?.email ?? null
-                          setUserEmail(email)
-                          const admins = parseAdminEmails()
-                          const isAdminNow = Boolean(email && admins.includes(email.toLowerCase()))
-                          const list = isAdminNow ? await sbGetAllRestaurantsForAdmin() : await sbGetMyRestaurants()
-                          setRestaurants(list)
-                          setSelectedId(list[0]?.id ?? '')
-                          setNotice('Sesión iniciada.')
-                        })
-                        .catch((e) => setNotice(`No se pudo iniciar sesión: ${formatError(e)}`))
-                        .finally(() => setBusy(false))
-                    }}
-                  >
-                    Ingresar
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={busy || !authEmail || !authPassword}
-                    onClick={() => {
-                      setBusy(true)
-                      sbSignUp(authEmail, authPassword)
-                        .then(async ({ error }) => {
-                          if (error) throw error
-                          setNotice('Cuenta creada. Si tu proyecto requiere confirmación de email, revisá tu casilla y volvé a ingresar.')
-                        })
-                        .catch((e) => setNotice(`No se pudo crear cuenta: ${formatError(e)}`))
-                        .finally(() => setBusy(false))
-                    }}
-                  >
-                    Crear cuenta
-                  </button>
+              <div>
+                <div className="text-sm font-medium text-white">{user.email}</div>
+                <div className="mt-0.5 inline-flex items-center gap-2 rounded-full border border-emerald-500/50 bg-emerald-500/20 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-emerald-400">
+                  {user.role}
                 </div>
               </div>
-            )}
+            </div>
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/5 px-4 py-2 text-sm font-medium text-white/80 transition hover:border-white/40 hover:bg-white/10"
+              onClick={() => {
+                setBusy(true)
+                logout()
+                  .then(() => {
+                    setRestaurants([])
+                    setSelectedId('')
+                    setNotice('Sesión cerrada.')
+                  })
+                  .catch((e) => setNotice(`No se pudo cerrar sesión: ${formatError(e)}`))
+                  .finally(() => setBusy(false))
+              }}
+            >
+              Cerrar sesión
+            </button>
           </div>
         )}
       </div>
 
+      {/* Notice Banner */}
       {notice ? (
-        <div className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</div>
+        <div className="rounded-2xl border border-emerald-500/50 bg-emerald-500/10 p-4 backdrop-blur-sm">
+          <div className="flex items-start gap-3">
+            <span className="text-xl">✓</span>
+            <div className="flex-1 text-sm text-emerald-400">{notice}</div>
+          </div>
+        </div>
       ) : null}
 
-      <div className="mt-4 flex flex-wrap items-center gap-2">
+      {/* Actions */}
+      <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          className="btn btn-primary"
+          className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 px-6 py-3 font-semibold text-white shadow-[0_10px_40px_rgba(16,185,129,0.3)] transition hover:shadow-[0_14px_50px_rgba(16,185,129,0.4)] disabled:opacity-50 disabled:cursor-not-allowed"
           onClick={save}
-          disabled={!supabaseAvailable || !signedIn || busy}
+          disabled={!supabaseAvailable || !user || !canManageRestaurants || busy}
         >
-          Guardar
+          {busy ? '⏳ Guardando...' : '💾 Guardar cambios'}
         </button>
         <button
           type="button"
-          className="btn btn-ghost"
+          className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/5 px-6 py-3 font-medium text-white/80 backdrop-blur-sm transition hover:border-white/40 hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed"
           onClick={addRestaurant}
-          disabled={!supabaseAvailable || !signedIn || busy}
+          disabled={!supabaseAvailable || !user || !canManageRestaurants || busy || reachedRestaurantLimit}
         >
-          Nuevo restaurante
+          + Nuevo restaurante
         </button>
       </div>
 
-      <div className="mt-4 card p-3">
-        <label className="label" htmlFor="restaurant">
-          Restaurante
+      {/* Restaurant Selector */}
+      <div className="rounded-2xl border border-white/10 bg-gradient-to-b from-white/5 to-transparent p-6 backdrop-blur-sm">
+        <label className="text-sm font-semibold text-white" htmlFor="restaurant">
+          Restaurante activo
         </label>
-        <div className="mt-1 flex flex-wrap items-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-3">
           <select
             id="restaurant"
-            className="w-full rounded-2xl border-slate-200 bg-white/80 text-sm md:w-auto"
+            className="flex-1 min-w-[250px] rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-sm text-white backdrop-blur-sm transition focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/20"
             value={selectedId}
             onChange={(e) => setSelectedId(e.target.value)}
           >
@@ -527,45 +551,124 @@ export default function AdminPage() {
               Seleccioná un restaurante
             </option>
             {restaurants.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name} ({r.id})
+              <option key={r.id} value={r.id} className="bg-[#0f1419] text-white">
+                {r.name || 'Sin nombre'} ({r.id.slice(0, 8)})
               </option>
             ))}
           </select>
 
           <button
             type="button"
-            className="btn rounded-xl border border-rose-200 bg-rose-50 text-rose-800"
+            className="inline-flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-500/10 px-4 py-3 text-sm font-medium text-rose-400 transition hover:bg-rose-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
             onClick={deleteSelectedRestaurant}
             disabled={!selected}
           >
-            Eliminar
+            🗑️ Eliminar
           </button>
         </div>
       </div>
 
+      {/* Orders */}
       {selected ? (
-        <div className="mt-4 space-y-4">
-          <section className="card p-3">
-            <div className="text-sm font-semibold">Datos del restaurante</div>
+        <section className="space-y-3 rounded-2xl border border-white/10 bg-gradient-to-b from-white/5 to-transparent p-6 backdrop-blur-sm">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-xl">🧾</span>
+              <div>
+                <div className="text-lg font-bold text-white">Pedidos</div>
+                <div className="text-sm text-white/60">Aprobá o rechazá los pedidos entrantes.</div>
+              </div>
+            </div>
+          </div>
 
-            <div className="mt-3 grid gap-3">
-              <label className="text-xs text-slate-600">
-                Nombre
+          {restaurantOrders.length === 0 ? (
+            <div className="rounded-xl border border-white/10 bg-white/5 p-4 text-sm text-white/60">
+              No hay pedidos para este restaurante.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {restaurantOrders.map((o) => (
+                <div key={o.id} className="rounded-xl border border-white/10 bg-white/5 p-4 text-sm text-white">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="font-semibold">{o.customerName}</div>
+                      <div className="text-white/60">{o.customerAddress}</div>
+                      <div className="text-white/50 text-xs">Método de pago: {o.paymentMethod === 'transferencia' ? 'Transferencia' : 'Efectivo'}</div>
+                      {o.generalNote ? <div className="text-white/60 text-xs mt-1">Nota: {o.generalNote}</div> : null}
+                    </div>
+                    <div className="text-right">
+                      <div className="text-sm font-semibold text-emerald-400">${o.total}</div>
+                      <div className={`mt-1 inline-flex items-center rounded-full px-2 py-1 text-xs font-semibold ${
+                        o.status === 'pendiente'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : o.status === 'aceptado'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-rose-500/20 text-rose-300'
+                      }`}>
+                        {o.status}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {o.items.map((it) => (
+                      <span key={`${o.id}-${it.itemId}`} className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs text-white/80">
+                        {it.quantity} x {it.name}
+                      </span>
+                    ))}
+                  </div>
+
+                  {o.status === 'pendiente' ? (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => handleOrderDecision(o.id, 'aceptado')}
+                      >
+                        Aceptar
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost border border-white/20 text-white/80"
+                        onClick={() => handleOrderDecision(o.id, 'rechazado')}
+                      >
+                        Rechazar
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {selected ? (
+        <div className="space-y-6">
+          {/* Restaurant Data Section */}
+          <section className="rounded-2xl border border-white/10 bg-gradient-to-b from-white/5 to-transparent p-6 lg:p-8 backdrop-blur-sm">
+            <div className="flex items-center gap-3 mb-6">
+              <span className="text-2xl">🏪</span>
+              <div className="text-lg font-bold text-white">Datos del restaurante</div>
+            </div>
+
+            <div className="grid gap-5">
+              <label className="block">
+                <span className="text-sm font-medium text-white/70">Nombre del restaurante</span>
                 <input
-                  className="input mt-1"
+                  className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/20"
                   value={selected.name}
                   onChange={(e) => updateRestaurant({ name: e.target.value })}
-                  placeholder="Nombre del restaurante"
+                  placeholder="Ej: La Parrilla de Don José"
                 />
               </label>
 
-              <label className="text-xs text-slate-600">
-                Teléfono (WhatsApp)
-                <div className="mt-1 flex overflow-hidden rounded-2xl border border-slate-200 bg-white/80">
-                  <div className="flex items-center bg-slate-50 px-3 text-sm font-semibold text-slate-700">+549</div>
+              <label className="block">
+                <span className="text-sm font-medium text-white/70">Teléfono (WhatsApp)</span>
+                <div className="mt-2 flex overflow-hidden rounded-xl border border-white/20 bg-white/5 backdrop-blur-sm">
+                  <div className="flex items-center bg-white/10 px-4 text-sm font-semibold text-white">+549</div>
                   <input
-                    className="w-full border-0 bg-transparent text-sm focus:ring-0"
+                    className="w-full border-0 bg-transparent px-4 py-3 text-white placeholder-white/40 focus:ring-0"
                     value={selected.phone.startsWith('+549') ? selected.phone.slice(4) : selected.phone}
                     onChange={(e) => {
                       updateRestaurant({ phone: `+549${e.target.value}` })
@@ -576,121 +679,121 @@ export default function AdminPage() {
                 </div>
               </label>
 
-              <label className="text-xs text-slate-600">
-                Dirección
+              <label className="block">
+                <span className="text-sm font-medium text-white/70">Dirección</span>
                 <input
-                  className="input mt-1"
+                  className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/20"
                   value={selected.address}
                   onChange={(e) => updateRestaurant({ address: e.target.value })}
-                  placeholder="Dirección"
+                  placeholder="Av. San Martín 1234"
                 />
               </label>
 
-              <label className="text-xs text-slate-600">
-                Horarios
-                <div className="mt-2 space-y-2">
+              <label className="block">
+                <span className="text-sm font-medium text-white/70">Horarios de atención</span>
+                <div className="mt-3 space-y-3">
                   {hoursSlots.map((slot, index) => (
-                    <div key={`hours-${slot.from}-${slot.to}-${index}`} className="flex items-center gap-2">
+                    <div key={`hours-${slot.from}-${slot.to}-${index}`} className="flex items-center gap-3">
                       <input
                         type="time"
-                        className="input"
+                        className="rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-white backdrop-blur-sm transition focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/20"
                         value={slot.from}
                         onChange={(e) => changeHoursSlot(index, 'from', e.target.value)}
                       />
-                      <span className="text-[10px] uppercase tracking-wide text-slate-500">a</span>
+                      <span className="text-sm font-medium text-white/50">a</span>
                       <input
                         type="time"
-                        className="input"
+                        className="rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-white backdrop-blur-sm transition focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/20"
                         value={slot.to}
                         onChange={(e) => changeHoursSlot(index, 'to', e.target.value)}
                       />
                       {hoursSlots.length > 1 ? (
                         <button
                           type="button"
-                          className="btn btn-ghost px-2 text-xs"
+                          className="rounded-xl border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-sm text-rose-400 transition hover:bg-rose-500/20"
                           onClick={() => removeHoursSlot(index)}
                           aria-label="Eliminar franja horaria"
                         >
-                          Quitar
+                          ✕
                         </button>
                       ) : null}
                     </div>
                   ))}
                 </div>
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                <div className="mt-3 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    className="btn btn-ghost px-3 py-1 text-xs"
+                    className="rounded-xl border border-white/20 bg-white/5 px-4 py-2 text-sm font-medium text-white/80 transition hover:bg-white/10 disabled:opacity-50"
                     onClick={addHoursSlot}
                     disabled={hoursSlots.length >= 3}
                   >
-                    Agregar turno
+                    + Agregar turno
                   </button>
-                  <span>Se guarda como: {formatHoursSlots(hoursSlots)}</span>
+                  <span className="text-xs text-white/40">Guardado como: {formatHoursSlots(hoursSlots)}</span>
                 </div>
               </label>
 
-
-              <label className="text-xs text-slate-600">
-                Costo de envío ($)
-                <input
-                  className="input mt-1"
-                  type="number"
-                  min="0"
-                  value={selected.deliveryCost ?? ''}
-                  onChange={e => updateRestaurant({ deliveryCost: Number(e.target.value) })}
-                  placeholder="Ej: 500"
-                />
-              </label>
-
-
-              <label className="text-xs text-slate-600">
-                Tiempo estimado de entrega (minutos)
-                <div className="flex gap-2 mt-1 items-center">
+              <div className="grid gap-5 md:grid-cols-2">
+                <label className="block">
+                  <span className="text-sm font-medium text-white/70">Costo de envío ($)</span>
                   <input
-                    className="input w-20"
+                    className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/20"
                     type="number"
-                    min="1"
-                    max="180"
-                    value={selected.estimatedTime?.split('-')[0]?.replace(/\D/g, '') || ''}
-                    onChange={e => {
-                      const min = e.target.value.replace(/\D/g, '')
-                      const max = selected.estimatedTime?.split('-')[1]?.replace(/\D/g, '') || ''
-                      updateRestaurant({ estimatedTime: min && max ? `${min}-${max}` : min ? `${min}-${min}` : '' })
-                    }}
-                    placeholder="Mín"
+                    min="0"
+                    value={selected.deliveryCost ?? ''}
+                    onChange={e => updateRestaurant({ deliveryCost: Number(e.target.value) })}
+                    placeholder="Ej: 500"
                   />
-                  <span>-</span>
-                  <input
-                    className="input w-20"
-                    type="number"
-                    min="1"
-                    max="180"
-                    value={selected.estimatedTime?.split('-')[1]?.replace(/\D/g, '') || ''}
-                    onChange={e => {
-                      const min = selected.estimatedTime?.split('-')[0]?.replace(/\D/g, '') || ''
-                      const max = e.target.value.replace(/\D/g, '')
-                      updateRestaurant({ estimatedTime: min && max ? `${min}-${max}` : max ? `${max}-${max}` : '' })
-                    }}
-                    placeholder="Máx"
-                  />
-                  <span className="ml-1 text-xs text-slate-500">min</span>
-                </div>
-              </label>
+                </label>
 
-              <label className="flex items-center gap-2 text-xs text-slate-600">
+                <label className="block">
+                  <span className="text-sm font-medium text-white/70">Tiempo de entrega (min)</span>
+                  <div className="flex gap-2 mt-2 items-center">
+                    <input
+                      className="w-24 rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50"
+                      type="number"
+                      min="1"
+                      max="180"
+                      value={selected.estimatedTime?.split('-')[0]?.replace(/\D/g, '') || ''}
+                      onChange={e => {
+                        const min = e.target.value.replace(/\D/g, '')
+                        const max = selected.estimatedTime?.split('-')[1]?.replace(/\D/g, '') || ''
+                        updateRestaurant({ estimatedTime: min && max ? `${min}-${max}` : min ? `${min}-${min}` : '' })
+                      }}
+                      placeholder="Min"
+                    />
+                    <span className="text-white/50">-</span>
+                    <input
+                      className="w-24 rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50"
+                      type="number"
+                      min="1"
+                      max="180"
+                      value={selected.estimatedTime?.split('-')[1]?.replace(/\D/g, '') || ''}
+                      onChange={e => {
+                        const min = selected.estimatedTime?.split('-')[0]?.replace(/\D/g, '') || ''
+                        const max = e.target.value.replace(/\D/g, '')
+                        updateRestaurant({ estimatedTime: min && max ? `${min}-${max}` : max ? `${max}-${max}` : '' })
+                      }}
+                      placeholder="Max"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              <label className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/5 p-4">
                 <input
                   type="checkbox"
+                  className="h-5 w-5 rounded border-white/20 bg-white/10 text-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
                   checked={!!selected.onlyTakeaway}
                   onChange={e => updateRestaurant({ onlyTakeaway: e.target.checked })}
                 />
-                Solo disponible para retiros
+                <span className="text-sm font-medium text-white">Solo disponible para retiros (sin delivery)</span>
               </label>
 
-              <label className="text-xs text-slate-600">
-                Categorías (separadas por coma)
+              <label className="block">
+                <span className="text-sm font-medium text-white/70">Categorías (separadas por coma)</span>
                 <input
-                  className="input mt-1"
+                  className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/20"
                   value={categoriesDraftByRestaurantId[selected.id] ?? selected.categories.join(', ')}
                   onChange={(e) => {
                     const nextText = e.target.value
@@ -702,34 +805,39 @@ export default function AdminPage() {
                 />
               </label>
 
-              <label className="text-xs text-slate-600">
-                Imagen/portada (URL)
+              <label className="block">
+                <span className="text-sm font-medium text-white/70">Imagen de portada</span>
                 <input
-                  className="input mt-1"
+                  className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-4 py-3 text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/20"
                   value={selected.image || ''}
                   onChange={(e) => updateRestaurant({ image: e.target.value })}
-                  placeholder="/assets/restaurants/<id>/cover.jpg"
+                  placeholder="/assets/restaurants/cover.jpg"
                 />
-                <div className="mt-2 flex flex-wrap gap-2 items-center">
-                  <label className="btn btn-primary cursor-pointer">
-                    Seleccionar archivo
+                <div className="mt-3 flex flex-wrap gap-3">
+                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 px-5 py-2.5 text-sm font-semibold text-white transition hover:shadow-lg">
+                    📤 Subir imagen
                     <input
                       type="file"
                       accept="image/*"
                       className="hidden"
                       onChange={(e) => {
+                        if (!selected || isDraftSelected) {
+                          setNotice('Primero guardá el restaurante con "Guardar cambios" antes de subir imágenes.')
+                          e.target.value = ''
+                          return
+                        }
                         const file = e.target.files?.[0]
-                        if (file) onUploadCover(file)
+                        if (file) startUploadCover(file)
                       }}
                     />
                   </label>
                   {selected.image ? (
                     <button
                       type="button"
-                      className="btn btn-ghost px-3 py-1.5 text-xs"
+                      className="rounded-full border border-white/20 bg-white/5 px-5 py-2.5 text-sm font-medium text-white/80 transition hover:bg-white/10"
                       onClick={() => updateRestaurant({ image: '' })}
                     >
-                      Eliminar portada
+                      ✕ Eliminar
                     </button>
                   ) : null}
                 </div>
@@ -737,63 +845,68 @@ export default function AdminPage() {
             </div>
           </section>
 
-          <section className="card p-3">
+          {/* Menu Section */}
+          <section className="rounded-2xl border border-white/10 bg-gradient-to-b from-white/5 to-transparent p-6 lg:p-8 backdrop-blur-sm">
             <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-semibold">Menú</div>
-                <div className="text-xs text-slate-500">Los platos se muestran agrupados por categoría.</div>
+              <div className="flex items-center gap-3">
+                <span className="text-2xl">🍽️</span>
+                <div>
+                  <div className="text-lg font-bold text-white">Menú</div>
+                  <div className="text-sm text-white/50">{selected.menu.length} platos en la carta</div>
+                </div>
               </div>
               <button
                 type="button"
-                className="btn btn-primary"
+                className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg transition hover:shadow-xl"
                 onClick={addMenuItem}
               >
-                Agregar plato
+                + Agregar plato
               </button>
             </div>
 
             {selected.menu.length === 0 ? (
-              <div className="mt-3 rounded-2xl border border-slate-200/80 bg-white/70 p-3 text-sm">
-                <div className="text-sm font-semibold">Sin platos</div>
-                <div className="mt-1 text-xs text-slate-500">Agregá el primer plato para que aparezca en el catálogo.</div>
+              <div className="mt-6 rounded-xl border border-white/10 bg-white/5 p-8 text-center">
+                <span className="text-4xl">📋</span>
+                <div className="mt-3 font-semibold text-white">Sin platos todavía</div>
+                <div className="mt-2 text-sm text-white/50">Agregá el primer plato para que aparezca en el catálogo.</div>
               </div>
             ) : (
-              <div className="mt-3 grid gap-3">
+              <div className="mt-6 grid gap-4">
                 {selected.menu.map((m) => (
-                  <div key={m.id} className="rounded-2xl border border-slate-200/80 bg-white/70 p-3">
-                    <div className="flex items-start gap-3">
+                  <div key={m.id} className="rounded-xl border border-white/10 bg-white/5 p-5 backdrop-blur-sm transition hover:border-white/20">
+                    <div className="flex items-start gap-4">
                       <img
                         src={m.image || '/assets/menu/placeholder.svg'}
                         alt={m.name}
-                        className="h-16 w-16 rounded-2xl object-cover"
+                        className="h-20 w-20 rounded-xl object-cover ring-2 ring-white/10"
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="truncate text-sm font-semibold">{m.name}</div>
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="truncate text-base font-semibold text-white">{m.name || 'Sin nombre'}</div>
                           <button
                             type="button"
-                            className="btn rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-800"
+                            className="inline-flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-sm font-medium text-rose-400 transition hover:bg-rose-500/20"
                             onClick={() => deleteMenuItem(m.id)}
                           >
-                            Eliminar
+                            🗑️ Eliminar
                           </button>
                         </div>
 
-                        <div className="mt-2 grid gap-2">
-                          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                            <label className="text-xs text-slate-600">
-                              Nombre
+                        <div className="mt-4 grid gap-4">
+                          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                            <label className="block">
+                              <span className="text-sm font-medium text-white/70">Nombre del plato</span>
                               <input
-                                className="input mt-1"
+                                className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50"
                                 value={m.name}
                                 onChange={(e) => updateMenuItem(m.id, { name: e.target.value })}
-                                placeholder="Nombre del plato"
+                                placeholder="Ej: Pizza Napolitana"
                               />
                             </label>
-                            <label className="text-xs text-slate-600">
-                              Precio
+                            <label className="block">
+                              <span className="text-sm font-medium text-white/70">Precio ($)</span>
                               <input
-                                className="input mt-1"
+                                className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50"
                                 type="number"
                                 value={m.price}
                                 onChange={(e) => updateMenuItem(m.id, { price: Number(e.target.value) })}
@@ -801,32 +914,32 @@ export default function AdminPage() {
                             </label>
                           </div>
 
-                          <label className="text-xs text-slate-600">
-                            Descripción
+                          <label className="block">
+                            <span className="text-sm font-medium text-white/70">Descripción</span>
                             <input
-                              className="input mt-1"
+                              className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50"
                               value={m.description}
                               onChange={(e) => updateMenuItem(m.id, { description: e.target.value })}
-                              placeholder="Descripción"
+                              placeholder="Describe los ingredientes o características"
                             />
                           </label>
 
-                          <label className="text-xs text-slate-600">
-                            Extras (opcional)
-                            <div className="mt-2 space-y-2">
+                          <div>
+                            <span className="text-sm font-medium text-white/70">Extras opcionales</span>
+                            <div className="mt-3 space-y-2">
                               {(m.extras ?? []).map((ex) => (
                                 <div
                                   key={ex.id}
-                                  className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white/80 p-2"
+                                  className="flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-white/5 p-3"
                                 >
                                   <input
-                                    className="input flex-1 min-w-[180px]"
+                                    className="flex-1 min-w-[180px] rounded-lg border border-white/20 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/40 transition focus:border-emerald-500/50"
                                     value={ex.name}
                                     onChange={(e) => updateMenuItemExtra(m.id, ex.id, { name: e.target.value })}
                                     placeholder="Nombre del extra"
                                   />
                                   <input
-                                    className="input w-28"
+                                    className="w-28 rounded-lg border border-white/20 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/40 transition focus:border-emerald-500/50"
                                     type="number"
                                     value={ex.price}
                                     onChange={(e) => updateMenuItemExtra(m.id, ex.id, { price: Number(e.target.value) })}
@@ -834,73 +947,77 @@ export default function AdminPage() {
                                   />
                                   <button
                                     type="button"
-                                    className="btn btn-ghost px-3 py-1 text-xs"
+                                    className="rounded-lg border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-sm text-rose-400 transition hover:bg-rose-500/20"
                                     onClick={() => removeExtraFromMenuItem(m.id, ex.id)}
                                   >
-                                    Quitar
+                                    ✕
                                   </button>
                                 </div>
                               ))}
                               <button
                                 type="button"
-                                className="btn btn-ghost px-3 py-1.5 text-xs"
+                                className="rounded-lg border border-white/20 bg-white/5 px-4 py-2 text-sm font-medium text-white/80 transition hover:bg-white/10"
                                 onClick={() => addExtraToMenuItem(m.id)}
                               >
-                                Agregar extra
+                                + Agregar extra
                               </button>
                             </div>
-                          </label>
+                          </div>
 
-                          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                            <label className="text-xs text-slate-600">
-                              Categoría
+                          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                            <label className="block">
+                              <span className="text-sm font-medium text-white/70">Categoría</span>
                               <select
-                                className="input mt-1"
+                                className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-3 py-2 text-sm text-white backdrop-blur-sm transition focus:border-emerald-500/50"
                                 value={resolveMenuCategory(m.category, selected.categories)}
-                                onChange={(e) => updateMenuItem(m.id, { category: e.target.value })}
+                                onChange={(e) => handleMenuCategoryChange(m.id, e.target.value)}
                               >
-                                <option value="Otros">Otros</option>
-                                {selected.categories
-                                  .filter((c) => c.toLocaleLowerCase() !== 'otros')
-                                  .map((c) => (
-                                    <option key={c} value={c}>
-                                      {c}
-                                    </option>
-                                  ))}
+                                <option value="Otros" className="bg-[#0f1419]">Otros</option>
+                                {categoryOptions.map((c) => (
+                                  <option key={c} value={c} className="bg-[#0f1419]">
+                                    {c}
+                                  </option>
+                                ))}
                               </select>
                             </label>
-                            <label className="text-xs text-slate-600">
-                              Disponible
-                              <div className="mt-2 flex items-center gap-2">
-                                <input
-                                  type="checkbox"
-                                  checked={m.available}
-                                  onChange={(e) => updateMenuItem(m.id, { available: e.target.checked })}
-                                />
-                                <span className="text-sm text-slate-700">{m.available ? 'Sí' : 'No'}</span>
-                              </div>
+                            <label className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/5 p-4">
+                              <input
+                                type="checkbox"
+                                className="h-5 w-5 rounded border-white/20 bg-white/10 text-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
+                                checked={m.available}
+                                onChange={(e) => updateMenuItem(m.id, { available: e.target.checked })}
+                              />
+                              <span className="text-sm font-medium text-white">Disponible</span>
                             </label>
                           </div>
 
-                          <label className="text-xs text-slate-600">
-                            Imagen (URL o carga local)
+                          <label className="block">
+                            <span className="text-sm font-medium text-white/70">Imagen del plato</span>
                             <input
-                              className="input mt-1"
+                              className="mt-2 w-full rounded-xl border border-white/20 bg-white/5 px-3 py-2 text-sm text-white placeholder-white/40 backdrop-blur-sm transition focus:border-emerald-500/50"
                               value={m.image || ''}
                               onChange={(e) => updateMenuItem(m.id, { image: e.target.value })}
-                              placeholder="/assets/restaurants/<id>/menu/<archivo>.jpg"
+                              placeholder="/assets/menu/item.jpg"
                             />
-                            <input
-                              className="mt-2 block w-full text-sm"
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0]
-                                if (file) onUploadMenuItemImage(m.id, file)
-                              }}
-                            />
-                            <div className="mt-1 text-xs text-slate-500">
-                              Nota: la carga local se guarda como texto (Data URL) en el navegador; usar imágenes livianas.
+                            <label className="mt-2 inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/20 bg-white/5 px-4 py-2 text-sm font-medium text-white/80 transition hover:bg-white/10">
+                              📤 Subir imagen
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  if (!selected || isDraftSelected) {
+                                    setNotice('Primero guardá el restaurante con "Guardar cambios" antes de subir imágenes de los platos.')
+                                    e.target.value = ''
+                                    return
+                                  }
+                                  const file = e.target.files?.[0]
+                                  if (file) startUploadMenuItemImage(m.id, file)
+                                }}
+                              />
+                            </label>
+                            <div className="mt-2 text-xs text-white/40">
+                              Tip: Usá imágenes livianas (menos de 500KB) para mejor rendimiento.
                             </div>
                           </label>
                         </div>
@@ -913,7 +1030,11 @@ export default function AdminPage() {
           </section>
         </div>
       ) : (
-        <div className="mt-4 card p-3 text-sm">Creá o seleccioná un restaurante.</div>
+        <div className="rounded-2xl border border-white/10 bg-white/5 p-8 text-center backdrop-blur-sm">
+          <span className="text-4xl">🏪</span>
+          <div className="mt-3 font-semibold text-white">Seleccioná un restaurante</div>
+          <div className="mt-2 text-sm text-white/50">Elegí uno de la lista o creá uno nuevo para empezar.</div>
+        </div>
       )}
     </div>
   )

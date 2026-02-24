@@ -27,7 +27,7 @@ export function buildWhatsAppMessage(payload: WhatsAppOrderPayload): string {
     .join('\n')
 
   return [
-    `*PEDIDO — 9delivery*`,
+    `*PEDIDO — deli.app*`,
     '────────────────────────',
     `*Cliente:* ${payload.customerName || '-'}`,
     `*Dirección:* ${payload.customerAddress || '-'}`,
@@ -40,7 +40,7 @@ export function buildWhatsAppMessage(payload: WhatsAppOrderPayload): string {
     `*Total:* $${payload.total}`,
     `*Observación:* ${general || '-'}`,
     '',
-    'Enviado desde 9delivery',
+    'Enviado desde deli.app',
   ].join('\n')
 }
 

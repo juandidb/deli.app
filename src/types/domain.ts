@@ -55,6 +55,23 @@ export type OrderDraft = {
   paymentMethod?: 'efectivo' | 'transferencia'
 }
 
+export type OrderStatus = 'pendiente' | 'aceptado' | 'rechazado'
+
+export type Order = {
+  id: string
+  restaurantId: string
+  restaurantName: string
+  items: CartLine[]
+  total: number
+  customerName: string
+  customerAddress: string
+  customerEmail?: string | null
+  paymentMethod?: 'efectivo' | 'transferencia'
+  generalNote?: string
+  status: OrderStatus
+  createdAt: string
+}
+
 export type WhatsAppOrderPayload = {
   customerName: string
   customerAddress: string

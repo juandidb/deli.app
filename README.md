@@ -1,21 +1,21 @@
-# 9delivery (MVP)
+# deli.app (MVP)
 
 MVP mobile-first (React + Vite + Tailwind) para mostrar menús de restaurantes y enviar pedidos por WhatsApp.
 
 ## Correr local
 
 - `npm install`
-- `npm run seed` (copia `src/data/restaurants.json` a `public/data/restaurants.json`)
+- Configurá `.env` con `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` (ver `SUPABASE_SETUP.md`)
 - `npm run dev`
 
 ## Tests
 
 - `npm run test`
 
-## Datos mock
+## Datos
 
-- Fuente: `src/data/restaurants.json`
-- Acceso SIEMPRE vía servicio: `src/services/api.ts` (`getRestaurants`, `getRestaurantById`)
+- La app lee restaurantes directamente desde Supabase mediante `src/services/api.ts` (`getRestaurants`, `getRestaurantById`).
+- Si Supabase no responde, la UI mostrará errores en lugar de datos ficticios.
 
 ## WhatsApp
 

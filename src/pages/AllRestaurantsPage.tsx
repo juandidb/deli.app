@@ -45,30 +45,36 @@ export default function AllRestaurantsPage() {
 
   if (loading) {
     return (
-      <span className="mx-auto mb-4 block h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-slate-500" aria-label="Cargando" />
+      <div className="flex min-h-[40vh] items-center justify-center">
+        <span className="block h-12 w-12 animate-spin rounded-full border-[3px] border-white/10 border-t-emerald-400" aria-label="Cargando" />
+      </div>
     )
   }
 
   return (
-    <div className="space-y-4 lg:grid lg:grid-cols-[360px,1fr] lg:gap-6 lg:space-y-0 xl:grid-cols-[400px,1fr]">
+    <div className="space-y-6 lg:grid lg:grid-cols-[320px,1fr] lg:gap-8 lg:space-y-0 xl:grid-cols-[360px,1fr]">
       <div className="space-y-4">
-        <div className="card p-4 lg:sticky lg:top-24 lg:p-5">
+        <div className="rounded-2xl border border-white/10 bg-gradient-to-b from-white/5 to-transparent p-6 backdrop-blur-sm lg:sticky lg:top-24">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="text-sm font-semibold text-slate-900">Explorá el catálogo</div>
-              <div className="mt-0.5 text-xs text-slate-500">Buscá por restaurante, categoría o plato</div>
+              <div className="text-base font-semibold text-white">Explorá el catálogo</div>
+              <div className="mt-1 text-sm text-white/50">Buscá por restaurante, categoría o plato</div>
             </div>
           </div>
-          <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
-            <IconInfo className="h-4 w-4" />
-            Mostrando {filtered.length} restaurantes
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+            <IconInfo className="h-4 w-4 text-emerald-400" />
+            <span className="text-sm text-emerald-400">{filtered.length} restaurantes</span>
           </div>
-          <div className="mt-3">
-            <div className="label">Categorías</div>
-            <div className="mt-2 flex flex-wrap gap-2">
+          <div className="mt-4">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.3em] text-white/40">Categorías</div>
+            <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"
-                className={`chip ${!category ? 'chip-active' : ''}`}
+                className={`rounded-full border px-4 py-2 text-sm font-medium transition ${
+                  !category
+                    ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-400'
+                    : 'border-white/10 bg-white/5 text-white/60 hover:border-white/20 hover:text-white'
+                }`}
                 onClick={() => setCategory('')}
               >
                 Todas
@@ -77,7 +83,11 @@ export default function AllRestaurantsPage() {
                 <button
                   key={c}
                   type="button"
-                  className={`chip ${category === c ? 'chip-active' : ''}`}
+                  className={`rounded-full border px-4 py-2 text-sm font-medium transition ${
+                    category === c
+                      ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-400'
+                      : 'border-white/10 bg-white/5 text-white/60 hover:border-white/20 hover:text-white'
+                  }`}
                   onClick={() => setCategory(c)}
                 >
                   {c}
@@ -87,9 +97,9 @@ export default function AllRestaurantsPage() {
           </div>
         </div>
       </div>
-      <div className="space-y-4">
-        <div className="text-xl font-semibold text-slate-900">Todos los restaurantes</div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="space-y-6">
+        <div className="text-2xl font-bold text-white">Todos los restaurantes</div>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {filtered.map((r) => (
             <RestaurantCard key={r.id} restaurant={r} />
           ))}

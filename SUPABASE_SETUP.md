@@ -1,4 +1,4 @@
-# Supabase setup (9delivery)
+# Supabase setup (deli.app)
 
 Esta app puede funcionar en modo local (localStorage) o en modo Supabase (multiusuario + base de datos + fotos).
 

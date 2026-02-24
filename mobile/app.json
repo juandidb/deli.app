@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "deli.app",
+    "slug": "deli-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/deliLogo.png",
+    "userInterfaceStyle": "light",
+    "scheme": "deli-app",
+    "splash": {
+      "image": "./assets/deliLogo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#f5cb58"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.deliapp.app"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/deliLogo.png",
+        "backgroundColor": "#f5cb58"
+      },
+      "package": "com.deliapp.app"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "static",
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": ["expo-router", "expo-secure-store"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

@@ -1,4 +1,4 @@
-/* Detalle: menú del restaurante + agregar al carrito. */
+/* 1!Detalle: menú del restaurante + agregar al carrito. */
 
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
@@ -23,10 +23,23 @@ export default function RestaurantPage() {
   useEffect(() => {
     let alive = true
     if (!id) return
-    getRestaurantById(id).then((r) => {
-      if (!alive) return
-      setRestaurant(r)
-    })
+    setError(null)
+    setRestaurant(null)
+    getRestaurantById(id)
+      .then((r) => {
+        if (!alive) return
+        if (!r) {
+          setError('No encontramos este restaurante. Verificá el enlace e intentá nuevamente.')
+          setRestaurant(null)
+          return
+        }
+        setRestaurant(r)
+      })
+      .catch((e) => {
+        if (!alive) return
+        setRestaurant(null)
+        setError(e instanceof Error ? e.message : 'No se pudo cargar el restaurante. Intentá otra vez en unos segundos.')
+      })
     return () => {
       alive = false
     }
@@ -62,76 +75,90 @@ export default function RestaurantPage() {
 
   if (!restaurant) {
     return (
-      <div className="card p-4 text-sm">
-        <div className="text-sm font-semibold">Cargando…</div>
-        <div className="mt-1 text-xs text-slate-500">Estamos trayendo el menú.</div>
+      <div className="flex min-h-[40vh] items-center justify-center">
+        <div className="flex flex-col items-center gap-4 rounded-3xl border border-white/10 bg-[#0a0a0f]/80 p-10 backdrop-blur-xl">
+          <span className="block h-12 w-12 animate-spin rounded-full border-[3px] border-white/10 border-t-emerald-400" />
+          <div className="text-center">
+            <p className="text-base font-semibold text-white">Cargando menú…</p>
+            <p className="mt-1 text-sm text-white/50">Estamos trayendo los platos.</p>
+          </div>
+        </div>
       </div>
     )
   }
 
   return (
-    <div>
-      <Link to="/" className="btn btn-ghost inline-flex rounded-full px-3 py-2 text-sm">
-        <IconArrowLeft className="h-5 w-5" />
+    <div className="space-y-6">
+      <Link to="/" className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium text-white/80 backdrop-blur-sm transition hover:border-white/20 hover:bg-white/10">
+        <IconArrowLeft className="h-4 w-4" />
         Volver
       </Link>
 
-      <div className="mt-4 overflow-hidden rounded-3xl border border-slate-200/80 bg-white/85 shadow-[0_22px_60px_rgba(15,23,42,0.14)]">
-        <div className="relative h-48 w-full overflow-hidden bg-slate-100 lg:h-60">
-          <img src={restaurant.image} alt={restaurant.name} className="h-full w-full object-cover" />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-900/70 via-slate-900/25 to-transparent" aria-hidden="true" />
+      <div className="overflow-hidden rounded-[2rem] border border-white/10 bg-gradient-to-b from-white/5 to-transparent backdrop-blur-sm">
+        <div className="relative h-56 w-full overflow-hidden bg-[#0f1419] lg:h-72">
+          <img src={restaurant.image} alt={restaurant.name} className="h-full w-full object-cover opacity-80" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0a0a0f] via-[#0a0a0f]/80 to-transparent" aria-hidden="true" />
           <span
-            className={`absolute left-4 top-4 inline-flex items-center rounded-full border border-white/35 px-3 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur ${
-              open ? 'bg-emerald-400/30' : 'bg-rose-400/30'
+            className={`absolute left-6 top-6 inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur ${
+              open ? 'border-emerald-500/50 bg-emerald-500/20' : 'border-rose-500/50 bg-rose-500/20'
             }`}
           >
+            <span className={`h-1.5 w-1.5 rounded-full ${open ? 'bg-emerald-400' : 'bg-rose-400'}`} />
             {open ? 'Abierto' : 'Cerrado'}
           </span>
 
-          <div className="absolute bottom-4 left-4 right-4 text-white drop-shadow-sm">
+          <div className="absolute bottom-6 left-6 right-6 text-white drop-shadow-lg">
             <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 text-xl font-semibold leading-tight lg:text-2xl">{restaurant.name}</div>
+              <div className="min-w-0 text-2xl font-bold leading-tight lg:text-3xl">{restaurant.name}</div>
             </div>
-            <div className="mt-1 text-sm text-white/80">{restaurant.categories.join(' · ')}</div>
-            <div className="mt-1 truncate text-xs text-white/70">{restaurant.address}</div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {restaurant.categories.map((cat, i) => (
+                <span key={i} className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-medium backdrop-blur">
+                  {cat}
+                </span>
+              ))}
+            </div>
+            <div className="mt-2 text-sm text-white/70">{restaurant.address}</div>
           </div>
         </div>
 
-        <div className="grid gap-4 p-4 lg:grid-cols-[2fr,1fr] lg:p-6">
-          <div className="text-sm text-slate-600">
-            <div className="text-xs uppercase tracking-wide text-slate-500">Horario</div>
-            <div className="mt-1 text-base font-semibold text-slate-900">{restaurant.hours}</div>
-            <div className="mt-2 text-xs text-slate-500">Todos los envíos siguen la planificación premium: comunicación clara y entregas cuidadas.</div>
+        <div className="grid gap-6 p-6 lg:grid-cols-[2fr,1fr] lg:p-8">
+          <div className="text-sm text-white/70">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.3em] text-white/40">Horario</div>
+            <div className="mt-2 text-lg font-semibold text-white">{restaurant.hours}</div>
+            <div className="mt-3 rounded-xl border border-white/10 bg-white/5 p-4">
+              <p className="text-xs text-white/50">Todos los envíos siguen la planificación premium: comunicación clara y entregas cuidadas.</p>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3 lg:w-full lg:max-w-sm lg:justify-self-end">
-            <div className="rounded-2xl border border-slate-200 bg-white/75 px-3 py-2 text-sm text-slate-700 shadow-[0_12px_30px_rgba(15,23,42,0.08)]">
-              <div className="text-xs text-slate-500">Platos en carta</div>
-              <div className="mt-0.5 text-base font-semibold tabular-nums">{restaurant.menu.length}</div>
+            <div className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 backdrop-blur-sm">
+              <div className="text-xs text-white/50">Platos en carta</div>
+              <div className="mt-1 text-2xl font-bold tabular-nums text-emerald-400">{restaurant.menu.length}</div>
             </div>
-            <div className="rounded-2xl border border-slate-200 bg-white/75 px-3 py-2 text-sm text-slate-700 shadow-[0_12px_30px_rgba(15,23,42,0.08)]">
-              <div className="text-xs text-slate-500">Categorías</div>
-              <div className="mt-0.5 text-base font-semibold tabular-nums">{restaurant.categories.length}</div>
+            <div className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 backdrop-blur-sm">
+              <div className="text-xs text-white/50">Categorías</div>
+              <div className="mt-1 text-2xl font-bold tabular-nums text-emerald-400">{restaurant.categories.length}</div>
             </div>
           </div>
         </div>
       </div>
 
       {error ? (
-        <div className="mt-3 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+        <div className="rounded-2xl border border-rose-500/50 bg-rose-500/10 p-4 text-sm text-rose-400">
           {error}
         </div>
       ) : null}
 
-      <div className="mt-4 space-y-4">
+      <div className="space-y-8">
         {groupedMenu.map((group) => (
           <section key={group.category} aria-label={`Categoría ${group.category}`}>
-            <div className="mb-2 flex items-end justify-between gap-2">
+            <div className="mb-4 flex items-end justify-between gap-2">
               <div>
-                <div className="text-sm font-semibold text-slate-900">{group.category}</div>
-                <div className="mt-0.5 text-xs text-slate-500">{group.items.length} plato{group.items.length === 1 ? '' : 's'}</div>
+                <div className="text-lg font-bold text-white">{group.category}</div>
+                <div className="mt-1 text-sm text-white/50">{group.items.length} plato{group.items.length === 1 ? '' : 's'}</div>
               </div>
             </div>
-            <div className="grid gap-3 md:grid-cols-2">
+            <div className="grid gap-4 md:grid-cols-2">
               {group.items.map((item) => (
                 <MenuItemCard
                   key={item.id}
@@ -169,11 +196,11 @@ export default function RestaurantPage() {
           aria-live="polite"
           role="status"
         >
-          <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-900 px-4 py-3 text-sm text-white shadow-[0_16px_40px_rgba(15,23,42,0.28)]">
-            <div className="min-w-0 truncate">{toast}</div>
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-500/50 bg-emerald-500/10 px-4 py-3 text-sm text-white shadow-[0_20px_50px_rgba(16,185,129,0.3)] backdrop-blur-xl">
+            <div className="min-w-0 truncate font-medium">{toast}</div>
             <button
               type="button"
-              className="shrink-0 rounded-xl bg-white/10 px-3 py-1.5 text-xs"
+              className="shrink-0 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-600"
               onClick={() => setCartOpen(true)}
             >
               Ver carrito
@@ -186,14 +213,14 @@ export default function RestaurantPage() {
         <div className="fixed bottom-20 left-0 right-0 z-20 mx-auto w-full max-w-md px-4">
           <button
             type="button"
-            className="flex w-full items-center justify-between rounded-2xl bg-slate-900 px-4 py-3 text-left text-sm font-semibold text-white shadow-sm"
+            className="flex w-full items-center justify-between rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 px-5 py-4 text-left font-semibold text-white shadow-[0_20px_50px_rgba(16,185,129,0.4)] transition hover:shadow-[0_25px_60px_rgba(16,185,129,0.5)]"
             onClick={() => setCartOpen(true)}
             aria-label="Ver carrito"
           >
             <span>
               {cartCount} item{cartCount === 1 ? '' : 's'} · Total ${total}
             </span>
-            <span className="rounded-xl bg-white/10 px-3 py-1.5 text-xs">Ver</span>
+            <span className="rounded-xl bg-white/20 px-4 py-2 text-sm backdrop-blur-sm">Ver</span>
           </button>
         </div>
       ) : null}
